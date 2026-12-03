@@ -1,0 +1,6 @@
+# Private notes (not for GitHub)
+notes-*.org
+# Editor and OS clutter
+*~
+.DS_Store
+__pycache__/

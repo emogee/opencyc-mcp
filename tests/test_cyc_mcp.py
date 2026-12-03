@@ -1,0 +1,136 @@
+"""Tests for cyc_mcp.py.  Run from the repo root:  python3 -m unittest -v
+
+Unit tests need nothing. Integration tests talk to the MCP server over stdio
+and need Cyc running (scripts/start-cyc.sh); they are skipped otherwise.
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import cyc_mcp  # noqa: E402
+
+
+def cyc_up():
+    try:
+        socket.create_connection((cyc_mcp.CYC_HOST, cyc_mcp.CYC_PORT), timeout=2).close()
+        return True
+    except OSError:
+        return False
+
+
+class UnitTests(unittest.TestCase):
+    def test_response_complete(self):
+        self.assertTrue(cyc_mcp.response_complete("200 (#$A #$B)\n"))
+        self.assertFalse(cyc_mcp.response_complete("200 (#$A"))
+        self.assertFalse(cyc_mcp.response_complete('500 "line one\n'))
+        self.assertTrue(cyc_mcp.response_complete('500 "line one\nline two"\n'))
+        self.assertTrue(cyc_mcp.response_complete('200 "a \\" quote ( paren"\n'))
+
+    def test_names_reject_code(self):
+        for bad in ["Dog) (halt-cyc-image", 'Dog"', "Dog Cat", "(eval 1)", "", "#$", "a.b"]:
+            with self.assertRaises(cyc_mcp.CycError, msg=bad):
+                cyc_mcp.check_name(bad, "x")
+        self.assertEqual(cyc_mcp.check_name("#$Dog", "x"), "Dog")
+
+    def test_variables_and_numbers(self):
+        self.assertEqual(cyc_mcp.query_arg("?x", 0), "?X")
+        self.assertEqual(cyc_mcp.query_arg(42, 0), "42")
+        for bad in ["?X)", "? X", True]:
+            with self.assertRaises(cyc_mcp.CycError):
+                cyc_mcp.query_arg(bad, 0)
+
+    def test_protocol_without_cyc(self):
+        r = cyc_mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                            "params": {"protocolVersion": "2025-06-18"}})
+        self.assertEqual(r["result"]["protocolVersion"], "2025-06-18")
+        self.assertIsNone(cyc_mcp.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        r = cyc_mcp.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        self.assertEqual({t["name"] for t in r["result"]["tools"]},
+                         {"find_constant", "describe", "get_specs", "ask"})
+        r = cyc_mcp.handle({"jsonrpc": "2.0", "id": 3, "method": "nope"})
+        self.assertEqual(r["error"]["code"], -32601)
+
+
+@unittest.skipUnless(cyc_up(), "Cyc is not running on %s:%d" % (cyc_mcp.CYC_HOST, cyc_mcp.CYC_PORT))
+class IntegrationTests(unittest.TestCase):
+    """Drives the real server process over stdio, like an MCP client would."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "cyc_mcp.py")],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, text=True)
+        cls.next_id = 0
+        init = cls.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                      "clientInfo": {"name": "test", "version": "0"}})
+        assert init["result"]["serverInfo"]["name"] == "cyc-mcp"
+        cls.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.stdin.close()
+        cls.proc.wait(timeout=10)
+
+    @classmethod
+    def send(cls, msg):
+        cls.proc.stdin.write(json.dumps(msg) + "\n")
+        cls.proc.stdin.flush()
+
+    @classmethod
+    def rpc(cls, method, params):
+        cls.next_id += 1
+        cls.send({"jsonrpc": "2.0", "id": cls.next_id, "method": method, "params": params})
+        return json.loads(cls.proc.stdout.readline())
+
+    def call(self, tool, **args):
+        r = self.rpc("tools/call", {"name": tool, "arguments": args})["result"]
+        return r["content"][0]["text"], r["isError"]
+
+    def test_find_constant(self):
+        text, err = self.call("find_constant", text="Retriever", mode="contains")
+        self.assertFalse(err)
+        self.assertIn("GoldenRetriever", text)
+
+    def test_describe(self):
+        text, err = self.call("describe", concept="Dog")
+        self.assertFalse(err)
+        self.assertIn("Canis familiaris", text)
+        self.assertIn("CanisGenus", text)
+
+    def test_get_specs(self):
+        text, err = self.call("get_specs", concept="Dog", limit=5)
+        self.assertFalse(err)
+        self.assertIn("showing 5", text)
+
+    def test_ask_true_and_not_proven(self):
+        text, err = self.call("ask", predicate="genls", args=["Dog", "Animal"])
+        self.assertFalse(err)
+        self.assertIn("TRUE", text)
+        text, _ = self.call("ask", predicate="genls", args=["Dog", "Plant"])
+        self.assertIn("NOT PROVEN", text)
+
+    def test_ask_bindings(self):
+        text, err = self.call("ask", predicate="isa", args=["?X", "Dog"], limit=3)
+        self.assertFalse(err)
+        self.assertIn("?X", text)
+
+    def test_injection_is_rejected_and_cyc_survives(self):
+        text, err = self.call("describe", concept="Dog) (halt-cyc-image")
+        self.assertTrue(err)
+        self.assertIn("not a valid Cyc constant name", text)
+        text, err = self.call("describe", concept="Dog")
+        self.assertFalse(err)
+
+    def test_unknown_constant(self):
+        text, err = self.call("describe", concept="NoSuchThingXyz")
+        self.assertTrue(err)
+        self.assertIn("find_constant", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

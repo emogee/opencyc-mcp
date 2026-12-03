@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use opencyc-mcp in a publication, talk, or other published work, please cite it as below."
+title: "opencyc-mcp: an MCP server for OpenCyc"
+type: software
+authors:
+  - given-names: William
+    family-names: Jarrold
+version: 0.1.0
+date-released: 2026-12-03
+license: MIT
+repository-code: "https://github.com/emogee/opencyc-mcp"
+keywords:
+  - Cyc
+  - OpenCyc
+  - ontology
+  - knowledge representation
+  - Model Context Protocol
+  - MCP
+  - knowledge graph
