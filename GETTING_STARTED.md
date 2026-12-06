@@ -42,13 +42,25 @@ continue at step 3.
   until you type something, such as `(+ 1 2)`, and press Return. Leave with
   **Ctrl-P, then Ctrl-Q**. Ctrl-C may shut Cyc down.
 
+- **SubL from your shell:** `scripts/cyc` sends one expression and prints
+  the result. Use single quotes so the shell leaves `#$` alone:
+
+  ```sh
+  scripts/cyc '(genls #$Dog)'
+  scripts/cyc '(new-cyc-query (quote (#$genls #$Dog ?X)) #$BaseKB (list :max-number 100 :max-time 10))'
+  ```
+
+  To call it from anywhere, link it into a folder on your `PATH`, e.g.
+  `ln -s "$PWD/scripts/cyc" ~/bin/cyc`. It sends raw SubL, which can also
+  edit or halt Cyc, so it's for your own local copy.
+
 ## 4. Check that everything works
 
 ```sh
 python3 -m unittest -v
 ```
 
-You should see `Ran 12 tests ... OK`. If Cyc isn't running, the 8 integration
+You should see `Ran 13 tests ... OK`. If Cyc isn't running, the 9 integration
 tests are skipped rather than failed.
 
 ## 5. Connect Claude

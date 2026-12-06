@@ -137,6 +137,12 @@ class IntegrationTests(unittest.TestCase):
         text, err = self.call("describe", concept="Dog")
         self.assertFalse(err)
 
+    def test_cyc_shell_script(self):
+        out = subprocess.run([os.path.join(ROOT, "scripts", "cyc"), "(genls #$Dog)"],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0)
+        self.assertEqual(out.stdout.strip(), "(#$CanisGenus)")
+
     def test_unknown_constant(self):
         text, err = self.call("describe", concept="NoSuchThingXyz")
         self.assertTrue(err)

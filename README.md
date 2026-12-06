@@ -41,6 +41,7 @@ about 10 minutes, most of it a one-time 600 MB download.
 ```
 cyc_mcp.py             the MCP server
 scripts/start-cyc.sh   starts OpenCyc in Docker from any state
+scripts/cyc            runs one SubL expression from your shell
 tests/                 unit + integration tests
 .mcp.json              Claude Code config (picked up automatically)
 docs/dev-log.org       build notes
