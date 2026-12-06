@@ -108,6 +108,16 @@ def constant(value, field="concept"):
     return found  # e.g. #$Dog
 
 
+def microtheory(value):
+    """Validate an optional microtheory name; default is all contexts."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return QUERY_MT
+    mt = constant(value, "mt")
+    if subl("(isa? %s #$Microtheory)" % mt) != "T":
+        raise CycError("%s is not a microtheory (context), e.g. BaseKB or BiologyMt" % mt)
+    return mt
+
+
 def query_arg(value, i):
     """Convert one ask() argument: ?VAR, a constant name, or a number."""
     if isinstance(value, bool):
@@ -186,9 +196,11 @@ def tool_ask(args):
     cyc_args = [query_arg(v, i) for i, v in enumerate(raw_args)]
     limit = clamp(args.get("limit"), 1, 100, 20)
     seconds = clamp(args.get("max_seconds"), 1, 30, 10)
+    mt = microtheory(args.get("mt"))
     sentence = "(%s %s)" % (pred, " ".join(cyc_args))
     result = subl("(new-cyc-query (quote %s) %s (list :max-number %d :max-time %d))"
-                  % (sentence, QUERY_MT, limit, seconds))
+                  % (sentence, mt, limit, seconds))
+    sentence = "%s in %s" % (sentence, mt)
     has_vars = any(a.startswith("?") for a in cyc_args)
     if not has_vars:
         verdict = ("TRUE: Cyc proved it." if result != "NIL" else
@@ -229,13 +241,17 @@ TOOLS = {
                        "(predicate arg1 arg2 ...). Args are constant names, variables "
                        "like '?X', or numbers. With no variables it checks whether the "
                        "statement is provable, e.g. predicate 'genls', args ['Dog','Animal']. "
-                       "With variables it returns bindings, e.g. 'isa', ['?X','Dog'].",
+                       "With variables it returns bindings, e.g. 'isa', ['?X','Dog']. "
+                       "Optional mt picks the context (microtheory), e.g. 'BaseKB'; "
+                       "the default, InferencePSC, sees all contexts.",
         "inputSchema": {"type": "object", "properties": {
             "predicate": {"type": "string", "description": "e.g. 'isa', 'genls'"},
             "args": {"type": "array", "minItems": 1, "maxItems": 5,
                      "items": {"type": ["string", "number"]}},
             "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
-            "max_seconds": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10}},
+            "max_seconds": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10},
+            "mt": {"type": "string", "description": "Microtheory to query in, e.g. 'BaseKB'. "
+                   "Default: InferencePSC (all contexts)."}},
             "required": ["predicate", "args"]}}),
 }
 

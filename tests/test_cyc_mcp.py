@@ -119,6 +119,17 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(err)
         self.assertIn("?X", text)
 
+    def test_ask_in_microtheory(self):
+        text, err = self.call("ask", predicate="genls", args=["Dog", "?X"], mt="BaseKB", limit=100)
+        self.assertFalse(err)
+        self.assertIn("in #$BaseKB", text)
+        self.assertIn("CanisGenus", text)
+        text, err = self.call("ask", predicate="genls", args=["Dog", "?X"], mt="Dog")
+        self.assertTrue(err)
+        self.assertIn("not a microtheory", text)
+        text, err = self.call("ask", predicate="genls", args=["Dog", "?X"], mt="BaseKB) (eval 1")
+        self.assertTrue(err)
+
     def test_injection_is_rejected_and_cyc_survives(self):
         text, err = self.call("describe", concept="Dog) (halt-cyc-image")
         self.assertTrue(err)

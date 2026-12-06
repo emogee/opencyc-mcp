@@ -22,7 +22,7 @@ about 10 minutes, most of it a one-time 600 MB download.
 | `find_constant` | Find Cyc's exact name for a concept | `text="Retriever", mode="contains"` |
 | `describe` | English comment, isa, and genls of a concept | `concept="Dog"` |
 | `get_specs` | Direct subtypes of a collection | `concept="Dog"` |
-| `ask` | Run an inference query, with `?X` variables | `predicate="isa", args=["?X","Dog"]` |
+| `ask` | Run an inference query, with `?X` variables and an optional context (`mt`) | `predicate="genls", args=["Dog","?X"], mt="BaseKB"` |
 
 ## Design
 

@@ -48,7 +48,7 @@ continue at step 3.
 python3 -m unittest -v
 ```
 
-You should see `Ran 11 tests ... OK`. If Cyc isn't running, the 7 integration
+You should see `Ran 12 tests ... OK`. If Cyc isn't running, the 8 integration
 tests are skipped rather than failed.
 
 ## 5. Connect Claude
