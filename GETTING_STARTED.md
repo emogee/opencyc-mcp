@@ -60,8 +60,9 @@ continue at step 3.
 python3 -m unittest -v
 ```
 
-You should see `Ran 13 tests ... OK`. If Cyc isn't running, the 9 integration
-tests are skipped rather than failed.
+You should see `Ran 17 tests ... OK`. If Cyc isn't running, the 11 integration
+tests are skipped rather than failed. One of them creates a constant named
+`ZzOpencycMcpTestConcept` and kills it again.
 
 ## 5. Connect Claude
 
@@ -96,6 +97,43 @@ Ask Claude things like:
 - "Look up GoldenRetriever in Cyc and explain where it sits in the hierarchy."
 - "Which individuals does Cyc know are dogs?"
 
+## Editing the KB
+
+The server is read-only unless you start it with `CYC_ALLOW_EDITS=1`. Then it
+also offers `create_constant`, `assert_fact`, `unassert_fact`, and
+`kill_constant`. For Claude Code:
+
+```sh
+claude mcp add cyc -e CYC_ALLOW_EDITS=1 -- python3 /full/path/to/opencyc-mcp/cyc_mcp.py
+```
+
+or add `"env": {"CYC_ALLOW_EDITS": "1"}` next to `"args"` in `.mcp.json` or
+`claude_desktop_config.json`. Set `CYC_CYCLIST=YourConstant` (an existing
+constant, e.g. `CycAdministrator`) to record edits under that name instead of
+`Guest`.
+
+Things to know:
+
+- **Every edit needs an mt**, e.g. `BaseKB` or a microtheory you made. Cyc may
+  store a fact in a more general one, e.g. `isa ... Collection` lands in
+  `UniversalVocabularyMt`. `unassert_fact` with the mt you used still finds it.
+- **Cyc checks facts before storing them.** `genls MyDogBreed Plant` is refused
+  because `Dog` and `Plant` are disjoint, and the tool returns Cyc's reason.
+- **Strings** go in as `{"string": "..."}`, e.g. for `comment`.
+- **`unassert_fact` removes only asserted facts.** Inferred facts go away when
+  you unassert what they were inferred from.
+- **Edits last until Cyc restarts.** `docker stop` or a reboot reverts the KB
+  to the image's original state. Cyc logs each edit to a transcript file inside
+  the container, one file per run. To replay one after a restart:
+
+  ```sh
+  docker exec opencyc ls /opencyc-4.0/server/cyc/run/transcripts/5022/
+  scripts/cyc '(load-transcript-file "transcripts/5022/FILE.ts")'
+  ```
+
+  The operations are applied a few seconds later. `docker rm` deletes the
+  transcripts, so copy out any you want to keep with `docker cp`.
+
 ## Stopping and starting
 
 ```sh
@@ -117,13 +155,15 @@ docker rm -f opencyc          # delete the container (the next start recreates i
 ## Configuration
 
 `cyc_mcp.py` reads `CYC_HOST` (default `127.0.0.1`), `CYC_PORT` (default
-`3601`), and `CYC_TIMEOUT` (default `60` seconds).
+`3601`), `CYC_TIMEOUT` (default `60` seconds), `CYC_ALLOW_EDITS` (default off),
+and `CYC_CYCLIST` (default: Cyc's current user, `Guest`).
 
 ## Security
 
 The script binds every Cyc port to `127.0.0.1`, so only your own machine can
 reach it. Keep it that way. Cyc's default web login is an administrator
 account, and port 3601 runs any SubL code it receives. This MCP server is safe
-to use because it only sends fixed, validated read-only queries. Don't put Cyc's
+to use because it only sends fixed templates filled with validated values, and
+is read-only unless you set `CYC_ALLOW_EDITS=1`. Don't put Cyc's
 ports on the internet without a proxy that blocks the Interactor and editing
 pages.

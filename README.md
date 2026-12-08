@@ -24,12 +24,22 @@ about 10 minutes, most of it a one-time 600 MB download.
 | `get_specs` | Direct subtypes of a collection | `concept="Dog"` |
 | `ask` | Run an inference query, with `?X` variables and an optional context (`mt`) | `predicate="genls", args=["Dog","?X"], mt="BaseKB"` |
 
+**Optional KB editing** (off unless you set `CYC_ALLOW_EDITS=1`, see
+[GETTING_STARTED.md](GETTING_STARTED.md#editing-the-kb)):
+
+| Tool | What it does | Example |
+|---|---|---|
+| `create_constant` | Create a new, empty constant | `name="MyDogBreed"` |
+| `assert_fact` | Add a fact in a microtheory; Cyc explains if it's ill-formed | `predicate="genls", args=["MyDogBreed","Dog"], mt="BaseKB"` |
+| `unassert_fact` | Remove an asserted fact | same arguments |
+| `kill_constant` | Delete a constant and every assertion about it | `name="MyDogBreed"` |
+
 ## Design
 
 - **Zero dependencies:** one file, [`cyc_mcp.py`](cyc_mcp.py), using only the
   Python standard library. It speaks MCP over stdio.
-- **Read-only and injection-safe:** clients pass values (names, `?X`
-  variables, numbers), never code. Each value is validated, and each tool builds
+- **Read-only by default, injection-safe always:** clients pass values (names,
+  `?X` variables, numbers, strings), never code. Each value is validated, and each tool builds
   its query from a fixed template. Cyc's raw API can run arbitrary code, so it is
   bound to localhost and never exposed.
 - **Bounded:** every query has a result limit and an inference time limit.

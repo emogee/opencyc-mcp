@@ -63,3 +63,55 @@ claude -p --mcp-config .mcp.json: it called ask and get_specs and answered from 
 Notes: port 3601 accepts eval, so it must stay private. constant-complete's
 range arguments crash in 4.0, so results are trimmed in Python. Closed queries
 return (NIL) when proven and NIL when not proven.
+
+** Step 3 log: KB editing tools (2026-12-07) - WORKED
+
+Probed OpenCyc 4.0 over the SubL API (port 3601) to choose which edit
+functions the MCP tools should use.
+
+*** What the API allows
+- Port 3601 accepts only whitelisted API functions ("X is not a valid API
+  function symbol"). Globals such as =*the-cyclist*= cannot be read, but
+  =(the-cyclist)= can, and it returns =#$Guest=.
+- =(clet ((*the-cyclist* #$CycAdministrator)) ...)= does switch the user.
+  =with-bookkeeping-info= does not.
+- =constant-creator= and =local-transcript= are not on the whitelist.
+
+*** The function families
+| family        | example                          | behaviour                                                        |
+|---------------+----------------------------------+------------------------------------------------------------------|
+| =ke-*=        | =ke-assert=, =ke-unassert=       | queued on the agenda and transcripted; *refused for #$Guest*     |
+| =ke-*-now=    | =ke-assert-now=, =ke-create-now= | run synchronously, transcripted, *allowed for #$Guest*           |
+| =fi-*=        | =fi-assert=, =fi-create=         | lower level, run synchronously and transcripted                  |
+| =cyc-*=       | =cyc-assert=, =cyc-create=       | not transcripted (per Larry, 2013 email), so not persistable     |
+- =ke-assert-int= does not exist in 4.0.
+- Signature: =(ke-assert-now FORMULA MT [STRENGTH] [DIRECTION])=, with
+  STRENGTH =:default= or =:monotonic= and DIRECTION =:forward= or =:backward=.
+- =(ke-assert ...)= as #$Guest fails with "KB editing is not allowed for
+  users logged in as #$Guest". Inside a clet as CycAdministrator it returns T,
+  and the assertion appears once the agenda runs.
+- An ill-formed assertion makes =ke-assert-now= signal a 500 error, e.g.
+  "Formula (#$genls #$Dog 42) was not well formed because: Term 42 violates
+  arg-isa #$Collection ...". =(fi-get-error)= stays NIL afterwards.
+- =ke-unassert-now= returns T even when nothing was asserted, so check
+  =(find-assertions-cycl (quote FORMULA) MT)= before and after.
+- Canonicalization can move an assertion to another mt: =(isa X #$Collection)=
+  asserted in BaseKB is stored in UniversalVocabularyMt. Both
+  =find-assertions-cycl= and =ke-unassert-now= in BaseKB still find it.
+  =find-gaf= does not.
+- =ke-kill-now= removes a constant and all its assertions.
+
+*** Persistence
+- Edits live in memory. Restarting the container reverts to the image's KB.
+- Each run writes a transcript to
+  =/opencyc-4.0/server/cyc/run/transcripts/5022/<host>-<timestamp>-0-local-0.ts=,
+  e.g. =(FI-ASSERT '(...) '(:HP "BaseKB" #G"...") ':DEFAULT 'NIL)=, with
+  constants written by name and GUID.
+- =(load-transcript-file "transcripts/5022/FILE.ts")= returns the number of
+  operations. They are applied asynchronously by the agenda a few seconds
+  later. Verified: a constant reappeared after a restart and a replay.
+- =docker rm= deletes the transcripts, while =docker stop/start= keeps them.
+
+*** Old notes
+The older SubL notes are in =~/Reference/KRAndOntology/Cyc/= (notes-Cyc.org,
+notes-SubL.org, diary-cyc-jira.org), not in this repo.

@@ -44,27 +44,40 @@ class UnitTests(unittest.TestCase):
             with self.assertRaises(cyc_mcp.CycError):
                 cyc_mcp.query_arg(bad, 0)
 
+    def test_string_literals_are_escaped(self):
+        self.assertEqual(cyc_mcp.fact_arg({"string": 'say "hi" \\ ok'}, 0),
+                         '"say \\"hi\\" \\\\ ok"')
+        for bad in ["?X", {"code": "(halt-cyc-image)"}, {"string": 5}, True]:
+            with self.assertRaises(cyc_mcp.CycError, msg=bad):
+                cyc_mcp.fact_arg(bad, 0)
+
+    def test_error_message_drops_stack_and_repeats(self):
+        body = '"Term 42 bad\nin mt #$BaseKB.\nTerm 42 bad\nin mt #$BaseKB. java.lang.Exception at x\n\tat y"'
+        self.assertEqual(cyc_mcp.error_message(body), "Term 42 bad\nin mt #$BaseKB.")
+
     def test_protocol_without_cyc(self):
         r = cyc_mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                             "params": {"protocolVersion": "2025-06-18"}})
         self.assertEqual(r["result"]["protocolVersion"], "2025-06-18")
         self.assertIsNone(cyc_mcp.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         r = cyc_mcp.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-        self.assertEqual({t["name"] for t in r["result"]["tools"]},
-                         {"find_constant", "describe", "get_specs", "ask"})
+        names = {t["name"] for t in r["result"]["tools"]}
+        self.assertTrue({"find_constant", "describe", "get_specs", "ask"} <= names)
+        self.assertEqual("assert_fact" in names, cyc_mcp.ALLOW_EDITS)
         r = cyc_mcp.handle({"jsonrpc": "2.0", "id": 3, "method": "nope"})
         self.assertEqual(r["error"]["code"], -32601)
 
 
-@unittest.skipUnless(cyc_up(), "Cyc is not running on %s:%d" % (cyc_mcp.CYC_HOST, cyc_mcp.CYC_PORT))
-class IntegrationTests(unittest.TestCase):
+class ServerCase(unittest.TestCase):
     """Drives the real server process over stdio, like an MCP client would."""
+    ENV = {}
 
     @classmethod
     def setUpClass(cls):
         cls.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "cyc_mcp.py")],
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, text=True)
+                                    stderr=subprocess.DEVNULL, text=True,
+                                    env=dict(os.environ, **dict({"CYC_ALLOW_EDITS": ""}, **cls.ENV)))
         cls.next_id = 0
         init = cls.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                       "clientInfo": {"name": "test", "version": "0"}})
@@ -90,6 +103,17 @@ class IntegrationTests(unittest.TestCase):
     def call(self, tool, **args):
         r = self.rpc("tools/call", {"name": tool, "arguments": args})["result"]
         return r["content"][0]["text"], r["isError"]
+
+
+SKIP = unittest.skipUnless(cyc_up(), "Cyc is not running on %s:%d"
+                           % (cyc_mcp.CYC_HOST, cyc_mcp.CYC_PORT))
+
+
+@SKIP
+class IntegrationTests(ServerCase):
+    def test_read_only_by_default(self):
+        tools = {t["name"] for t in self.rpc("tools/list", {})["result"]["tools"]}
+        self.assertEqual(tools, {"find_constant", "describe", "get_specs", "ask"})
 
     def test_find_constant(self):
         text, err = self.call("find_constant", text="Retriever", mode="contains")
@@ -147,6 +171,69 @@ class IntegrationTests(unittest.TestCase):
         text, err = self.call("describe", concept="NoSuchThingXyz")
         self.assertTrue(err)
         self.assertIn("find_constant", text)
+
+
+TEST_CONSTANT = "ZzOpencycMcpTestConcept"
+
+
+@SKIP
+class EditTests(ServerCase):
+    """The editing tools, on a server started with CYC_ALLOW_EDITS=1. Creates
+    one test constant and kills it again."""
+    ENV = {"CYC_ALLOW_EDITS": "1"}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cleanup()
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        cls.cleanup()
+
+    @staticmethod
+    def cleanup():
+        if cyc_mcp.subl('(find-constant "%s")' % TEST_CONSTANT) != "NIL":
+            cyc_mcp.subl("(ke-kill-now #$%s)" % TEST_CONSTANT)
+
+    def test_edit_cycle(self):
+        c = TEST_CONSTANT
+        tools = {t["name"] for t in self.rpc("tools/list", {})["result"]["tools"]}
+        self.assertIn("kill_constant", tools)
+
+        text, err = self.call("create_constant", name=c)
+        self.assertFalse(err, text)
+        _, err = self.call("create_constant", name=c)
+        self.assertTrue(err)  # already exists
+
+        for pred, args in [("isa", [c, "Collection"]), ("genls", [c, "Dog"]),
+                           ("comment", [c, {"string": 'A "test" \\ concept'}])]:
+            text, err = self.call("assert_fact", predicate=pred, args=args, mt="BaseKB")
+            self.assertFalse(err, text)
+        text, _ = self.call("ask", predicate="genls", args=[c, "Animal"])
+        self.assertIn("TRUE", text)
+        text, _ = self.call("describe", concept=c)
+        self.assertIn('A "test" \\ concept', text)
+
+        # Cyc rejects ill-formed facts and says why
+        text, err = self.call("assert_fact", predicate="genls", args=[c, 42], mt="BaseKB")
+        self.assertTrue(err)
+        self.assertIn("not well formed", text)
+        _, err = self.call("assert_fact", predicate="genls", args=[c, "Dog"])
+        self.assertTrue(err)  # mt is required
+
+        text, err = self.call("unassert_fact", predicate="genls", args=[c, "Dog"], mt="BaseKB")
+        self.assertFalse(err, text)
+        text, _ = self.call("ask", predicate="genls", args=[c, "Animal"])
+        self.assertIn("NOT PROVEN", text)
+        text, err = self.call("unassert_fact", predicate="genls", args=[c, "Dog"], mt="BaseKB")
+        self.assertTrue(err)
+        self.assertIn("not asserted", text)
+
+        text, err = self.call("kill_constant", name=c)
+        self.assertFalse(err, text)
+        self.assertEqual(cyc_mcp.subl('(find-constant "%s")' % c), "NIL")
 
 
 if __name__ == "__main__":
