@@ -3,6 +3,9 @@
 
 Usage:
   scripts/cyc '(genls #$Dog)'
+  scripts/cyc ask '(#$genls #$Dog #$Mammal)' BaseKB   # -> True   (mt optional)
+  scripts/cyc ask '(#$genls #$Dog ?X)' BaseKB         # -> ?X = #$CanisGenus ...
+  scripts/cyc why '(#$genls #$Dog #$Mammal)' BaseKB   # -> answers + justification
   scripts/cyc '(new-cyc-query (quote (#$genls #$Dog ?X)) #$BaseKB (list :max-number 100 :max-time 10))'
   echo '(+ 1 2)' | scripts/cyc        # one expression per line from stdin
 
@@ -21,13 +24,15 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-import cyc_mcp  # noqa: E402
+import cyc  # noqa: E402
 
 
 def main(argv):
     if len(argv) > 1 and argv[1] in ("-h", "--help"):
         print(__doc__.strip())
         return 0
+    if len(argv) > 1 and argv[1] in ("ask", "why"):
+        return ask_or_why(argv[1], argv[2:])
     if len(argv) > 1:
         exprs = [" ".join(argv[1:])]
     elif sys.stdin.isatty():
@@ -38,11 +43,33 @@ def main(argv):
     status = 0
     for expr in exprs:
         try:
-            print(cyc_mcp.subl(cyc_mcp.as_cyclist(expr)))
-        except cyc_mcp.CycError as e:
+            print(cyc.subl(cyc.as_cyclist(expr)))
+        except cyc.CycError as e:
             print(e, file=sys.stderr)
             status = 1
     return status
+
+
+def ask_or_why(cmd, rest):
+    if not 1 <= len(rest) <= 2:
+        print("usage: cyc %s FORMULA [MT]" % cmd, file=sys.stderr)
+        return 2
+    mt = rest[1] if len(rest) > 1 else "InferencePSC"
+    try:
+        if cmd == "why":
+            answers = cyc.why(rest[0], mt)
+            print(cyc.justification_text(answers) if answers else "Not proven.")
+            return 0 if answers else 1
+        result = cyc.ask(rest[0], mt)
+    except cyc.CycError as e:
+        print(e, file=sys.stderr)
+        return 1
+    if isinstance(result, bool):
+        print(result)
+        return 0 if result else 1
+    for b in result:
+        print(", ".join("%s = %s" % (k, cyc.cycl(v)) for k, v in b.items()))
+    return 0 if result else 1
 
 
 if __name__ == "__main__":

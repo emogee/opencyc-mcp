@@ -4,128 +4,43 @@
 Read-only by default. Set CYC_ALLOW_EDITS=1 to add KB-editing tools
 (create_constant, assert_fact, unassert_fact, kill_constant).
 
-No dependencies beyond the Python 3.8+ standard library.
+No dependencies beyond the Python 3.8+ standard library; the Cyc client and
+CycL reader/writer live in cyc.py.
 
-Security model: clients supply *values* (constant names, variables, numbers),
-never SubL code. Every value is validated, and each tool builds its SubL from a
-fixed template, so a client cannot run arbitrary code on the Cyc server.
-Queries are bounded by result count and inference time.
+Security model: clients supply *values* (constant names, variables, numbers,
+strings, nested lists of these, or CycL formula text), never SubL code. Every
+value is validated, formula text is parsed and re-written as pure data, and
+each tool builds its SubL from a fixed template, so a client cannot run
+arbitrary code on the Cyc server. Queries are bounded by result count and
+inference time.
 
 Configuration (environment variables):
   CYC_HOST     default 127.0.0.1
   CYC_PORT     default 3601 (Cyc's SubL API port; never expose it publicly)
   CYC_TIMEOUT  socket timeout in seconds, default 60
   CYC_ALLOW_EDITS  set to 1 to enable the KB-editing tools (default off)
-  CYC_CYCLIST  constant to record as the author of edits, e.g. CycAdministrator
-               (default: Cyc's current user, #$Guest in OpenCyc)
+  CYC_CYCLIST  constant to run as and record as the author of edits, e.g.
+               Lenat (default: Cyc's current user, #$Guest in OpenCyc)
 """
 
 import json
 import os
 import re
-import socket
 import sys
 
-CYC_HOST = os.environ.get("CYC_HOST", "127.0.0.1")
-CYC_PORT = int(os.environ.get("CYC_PORT", "3601"))
-CYC_TIMEOUT = float(os.environ.get("CYC_TIMEOUT", "60"))
+import cyc
+from cyc import (CYC_HOST, CYC_PORT, CycError, Constant, Variable,  # noqa: F401
+                 as_cyclist, check_name, error_message, response_complete, subl, to_cycl)
+
 ALLOW_EDITS = os.environ.get("CYC_ALLOW_EDITS", "") in ("1", "true", "yes")
-CYCLIST = os.environ.get("CYC_CYCLIST", "").strip()
 QUERY_MT = "#$InferencePSC"  # query across all microtheories
 MAX_TEXT = 20000  # characters returned per tool call
-MAX_STRING = 10000  # longest string literal accepted in assert_fact
 
-SERVER_INFO = {"name": "cyc-mcp", "version": "0.1.0"}
+SERVER_INFO = {"name": "cyc-mcp", "version": "0.2.0"}
 PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{0,127}$")
-VAR_RE = re.compile(r"^\?[A-Za-z][A-Za-z0-9_\-]{0,63}$")
-
-
-class CycError(Exception):
-    """A problem to report back to the MCP client as a tool error."""
-
-
-# ---------------------------------------------------------------- Cyc client
-
-def response_complete(text):
-    """True when a Cyc API reply is complete: newline-terminated, with no open
-    string and balanced parentheses. Error replies span several lines."""
-    if not text.endswith("\n"):
-        return False
-    depth, in_str, esc = 0, False, False
-    for ch in text:
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
-        elif ch == '"':
-            in_str = True
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-    return not in_str and depth <= 0
-
-
-def subl(expr):
-    """Send one SubL expression to Cyc's API port and return the result text."""
-    try:
-        with socket.create_connection((CYC_HOST, CYC_PORT), timeout=CYC_TIMEOUT) as s:
-            s.sendall((expr + "\r\n").encode("utf-8"))
-            raw = b""
-            while not response_complete(raw.decode("utf-8", "replace")):
-                chunk = s.recv(65536)
-                if not chunk:
-                    break
-                raw += chunk
-    except OSError as e:
-        raise CycError(
-            "Cannot reach Cyc at %s:%d (%s). Is it running? Try scripts/start-cyc.sh"
-            % (CYC_HOST, CYC_PORT, e))
-    text = raw.decode("utf-8", "replace").strip()
-    code, _, body = text.partition(" ")
-    if code != "200":
-        raise CycError("Cyc error: " + error_message(body) if body.strip() else text)
-    return body.strip()
-
-
-def error_message(body, max_lines=12):
-    """Readable text from a Cyc error reply: drop the Java stack trace and the
-    repeated lines Cyc's well-formedness checker emits."""
-    body = body.strip()
-    if body.startswith('"') and body.endswith('"'):
-        body = body[1:-1]
-    body = body.replace('\\"', '"')
-    lines, seen = [], set()
-    for line in body.splitlines():
-        line = line.split(" java.lang.")[0].rstrip()
-        if line.lstrip().startswith(("at ", "java.")):
-            break
-        if line and line not in seen:
-            seen.add(line)
-            lines.append(line)
-    if len(lines) > max_lines:
-        lines = lines[:max_lines] + ["..."]
-    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- validation
-
-def check_name(value, field):
-    if not isinstance(value, str):
-        raise CycError("%s must be a string" % field)
-    name = value.strip()
-    if name.startswith("#$"):
-        name = name[2:]
-    if not NAME_RE.match(name):
-        raise CycError("%s %r is not a valid Cyc constant name "
-                       "(letters, digits, '-' and '_' only)" % (field, value))
-    return name
-
 
 def constant(value, field="concept"):
     """Validate a constant name and confirm it exists; return it as #$Name."""
@@ -136,9 +51,11 @@ def constant(value, field="concept"):
     return found  # e.g. #$Dog
 
 
-def microtheory(value):
-    """Validate an optional microtheory name; default is all contexts."""
+def microtheory(value, required=False):
+    """Validate a microtheory name; default is all contexts."""
     if value is None or (isinstance(value, str) and not value.strip()):
+        if required:
+            raise CycError("mt is required for edits, e.g. 'BaseKB' or your own microtheory")
         return QUERY_MT
     mt = constant(value, "mt")
     if subl("(isa? %s #$Microtheory)" % mt) != "T":
@@ -146,18 +63,66 @@ def microtheory(value):
     return mt
 
 
-def query_arg(value, i):
-    """Convert one ask() argument: ?VAR, a constant name, or a number."""
+def mcp_value(value, where, depth=0):
+    """One JSON argument -> a CycL value: 'Dog' (constant), '?X' (variable),
+    a number, {"string": "..."} (string literal), or a list for a nested term
+    or formula, e.g. ["TimeOfDayFn", ["HourOfDayFn", 14]]."""
+    if depth > cyc.MAX_DEPTH:
+        raise CycError("%s is nested too deeply" % where)
     if isinstance(value, bool):
-        raise CycError("args[%d]: booleans are not supported" % i)
+        raise CycError("%s: booleans are not supported" % where)
     if isinstance(value, (int, float)):
-        return repr(value)
+        return value
+    if isinstance(value, dict):
+        if set(value) != {"string"} or not isinstance(value["string"], str):
+            raise CycError('%s: objects must look like {"string": "text"}' % where)
+        return value["string"]
+    if isinstance(value, list):
+        if not value:
+            raise CycError("%s: empty list" % where)
+        return [mcp_value(v, "%s[%d]" % (where, i), depth + 1) for i, v in enumerate(value)]
     if isinstance(value, str) and value.strip().startswith("?"):
         var = value.strip()
-        if not VAR_RE.match(var):
-            raise CycError("args[%d]: %r is not a valid variable (e.g. ?X)" % (i, value))
-        return var.upper()
-    return constant(value, "args[%d]" % i)
+        if not cyc.VAR_RE.match(var):
+            raise CycError("%s: %r is not a valid variable (e.g. ?X)" % (where, value))
+        return Variable(var)
+    return Constant(check_name(value, where))
+
+
+def query_arg(value, i):
+    """One argument as CycL text (kept for tests and callers)."""
+    return to_cycl(mcp_value(value, "args[%d]" % i))
+
+
+fact_arg = query_arg
+
+
+def formula_from(args):
+    """The formula from either 'formula' (CycL text) or 'predicate' + 'args'.
+    Returns (python_value, cycl_text)."""
+    if args.get("formula"):
+        if args.get("predicate") or args.get("args"):
+            raise CycError("give either formula, or predicate and args, not both")
+        if not isinstance(args["formula"], str):
+            raise CycError("formula must be CycL text, e.g. (#$genls #$Dog ?X)")
+        return cyc.sentence(args["formula"])
+    pred = args.get("predicate")
+    raw_args = args.get("args")
+    if not pred:
+        raise CycError("give formula, or predicate and args")
+    if not isinstance(raw_args, list) or not 1 <= len(raw_args) <= 5:
+        raise CycError("args must be a list of 1 to 5 values")
+    value = [mcp_value(pred, "predicate")] + [
+        mcp_value(v, "args[%d]" % i) for i, v in enumerate(raw_args)]
+    return cyc.sentence(value)
+
+
+def friendly(e):
+    """Add a hint to Cyc's unknown-constant errors."""
+    text = str(e)
+    if "is not an existing constant" in text:
+        text += " Use find_constant to search."
+    return CycError(text)
 
 
 def clamp(value, low, high, default):
@@ -217,126 +182,84 @@ def tool_get_specs(args):
 
 
 def tool_ask(args):
-    pred = constant(args.get("predicate"), "predicate")
-    raw_args = args.get("args")
-    if not isinstance(raw_args, list) or not 1 <= len(raw_args) <= 5:
-        raise CycError("args must be a list of 1 to 5 values")
-    cyc_args = [query_arg(v, i) for i, v in enumerate(raw_args)]
+    value, text = formula_from(args)
     limit = clamp(args.get("limit"), 1, 100, 20)
     seconds = clamp(args.get("max_seconds"), 1, 30, 10)
+    depth = clamp(args.get("rule_depth"), 0, 3, 1)
     mt = microtheory(args.get("mt"))
-    sentence = "(%s %s)" % (pred, " ".join(cyc_args))
-    result = subl("(new-cyc-query (quote %s) %s (list :max-number %d :max-time %d))"
-                  % (sentence, mt, limit, seconds))
-    sentence = "%s in %s" % (sentence, mt)
-    has_vars = any(a.startswith("?") for a in cyc_args)
+    header = "Query: %s in %s" % (text, mt)
+    try:
+        answers = cyc.why(value, mt, limit, seconds, depth, expand=bool(args.get("justify")))
+    except CycError as e:
+        raise friendly(e)
+    has_vars = bool(cyc.variables(value))
+    if not answers:
+        if has_vars:
+            return ("%s\nNo answers found within %d s. (Cyc may lack the facts, need "
+                    "more time, or need a higher rule_depth.)" % (header, seconds))
+        return ("%s\nNOT PROVEN: Cyc found no proof within %d s at rule_depth %d "
+                "(this is not the same as false)." % (header, seconds, depth))
+    if args.get("justify"):
+        verdict = "TRUE: Cyc proved it." if not has_vars else (
+            "Answers with justifications (up to %d):" % limit)
+        return clip("%s\n%s\n%s" % (header, verdict, cyc.justification_text(answers)))
     if not has_vars:
-        verdict = ("TRUE: Cyc proved it." if result != "NIL" else
-                   "NOT PROVEN: Cyc found no proof within %d s (this is not the same as false)."
-                   % seconds)
-        return "Query: %s\n%s" % (sentence, verdict)
-    if result == "NIL":
-        return ("Query: %s\nNo answers found within %d s. (Cyc may lack the facts, "
-                "or need more time.)" % (sentence, seconds))
-    return clip("Query: %s\nAnswers (variable bindings, up to %d):\n%s" % (sentence, limit, result))
+        return "%s\nTRUE: Cyc proved it." % header
+    lines = [", ".join("%s = %s" % (k, cyc.cycl(v)) for k, v in a.bindings.items())
+             for a in answers]
+    return clip("%s\nAnswers (up to %d):\n%s" % (header, limit, "\n".join(lines)))
 
 
 # ---------------------------------------------------------------- KB editing
-# Only registered when CYC_ALLOW_EDITS=1. Uses the ke-*-now functions, which
-# run synchronously, record the operation in Cyc's transcript, and (unlike the
-# queued ke-assert) work for OpenCyc's default #$Guest user.
-
-def subl_string(value, field):
-    if not isinstance(value, str):
-        raise CycError("%s must be a string" % field)
-    if len(value) > MAX_STRING:
-        raise CycError("%s is longer than %d characters" % (field, MAX_STRING))
-    return '"%s"' % value.replace("\\", "\\\\").replace('"', '\\"')
-
-
-def fact_arg(value, i):
-    """Convert one assert_fact() argument: a constant name, a number, or
-    {"string": "..."} for a string literal. No variables: facts are ground."""
-    if isinstance(value, dict) and set(value) == {"string"}:
-        return subl_string(value["string"], "args[%d].string" % i)
-    if isinstance(value, str) and value.strip().startswith("?"):
-        raise CycError("args[%d]: variables are not allowed in assert/unassert" % i)
-    if isinstance(value, dict):
-        raise CycError('args[%d]: objects must look like {"string": "text"}' % i)
-    return query_arg(value, i)
-
-
-def fact(args):
-    """Validate predicate, args and (required) mt; return (sentence, mt)."""
-    pred = constant(args.get("predicate"), "predicate")
-    raw_args = args.get("args")
-    if not isinstance(raw_args, list) or not 1 <= len(raw_args) <= 5:
-        raise CycError("args must be a list of 1 to 5 values")
-    cyc_args = [fact_arg(v, i) for i, v in enumerate(raw_args)]
-    if not args.get("mt"):
-        raise CycError("mt is required for edits, e.g. 'BaseKB' or your own microtheory")
-    mt = microtheory(args.get("mt"))
-    return "(%s %s)" % (pred, " ".join(cyc_args)), mt
-
-
-def as_cyclist(expr):
-    """Run expr as CYC_CYCLIST, so Cyc records that constant as the author."""
-    if not CYCLIST:
-        return expr
-    return "(clet ((*the-cyclist* %s)) %s)" % (constant(CYCLIST, "CYC_CYCLIST"), expr)
-
-
-def asserted(sentence, mt):
-    return subl("(find-assertions-cycl (quote %s) %s)" % (sentence, mt)) != "NIL"
-
+# Only registered when CYC_ALLOW_EDITS=1. See cyc.py for the details: edits use
+# ke-*-now (synchronous, transcripted, allowed for #$Guest) unless queued.
 
 def tool_create_constant(args):
-    name = check_name(args.get("name"), "name")
-    if subl('(find-constant "%s")' % name) != "NIL":
-        raise CycError("#$%s already exists" % name)
-    made = subl(as_cyclist('(ke-create-now "%s")' % name))
-    if made == "NIL":
-        raise CycError("Cyc refused to create %r" % name)
+    made = cyc.create_constant(args.get("name"))
     return ("Created %s. It has no meaning yet: next assert_fact, e.g. "
             "isa %s Collection (or Individual), and genls/comment, in some mt." % (made, made))
 
 
 def tool_assert_fact(args):
-    sentence, mt = fact(args)
-    strength = args.get("strength", "default")
-    direction = args.get("direction")
-    if strength not in ("default", "monotonic"):
-        raise CycError("strength must be 'default' or 'monotonic'")
-    opts = " :%s" % strength
-    if direction is not None:
-        if direction not in ("forward", "backward"):
-            raise CycError("direction must be 'forward' or 'backward'")
-        opts += " :%s" % direction
-    result = subl(as_cyclist("(ke-assert-now (quote %s) %s%s)" % (sentence, mt, opts)))
-    if result != "T":
-        raise CycError("Cyc did not assert %s in %s (returned %s)" % (sentence, mt, result))
-    return "Asserted %s in %s." % (sentence, mt)
+    value, text = formula_from(args)
+    mt = microtheory(args.get("mt"), required=True)
+    queued = bool(args.get("queued"))
+    try:
+        cyc.assert_fact(value, mt, args.get("strength", "default"), args.get("direction"),
+                        queued=queued)
+    except CycError as e:
+        raise friendly(e)
+    if queued:
+        return "Queued %s in %s; Cyc's agenda applies it in a moment." % (text, mt)
+    return "Asserted %s in %s." % (text, mt)
 
 
 def tool_unassert_fact(args):
-    sentence, mt = fact(args)
-    if not asserted(sentence, mt):
-        raise CycError(
-            "%s is not asserted in %s, so there is nothing to remove. It may be "
-            "inferred from other assertions, or asserted in a different mt." % (sentence, mt))
-    subl(as_cyclist("(ke-unassert-now (quote %s) %s)" % (sentence, mt)))
-    if asserted(sentence, mt):
-        raise CycError("Cyc did not remove %s from %s" % (sentence, mt))
-    return "Unasserted %s in %s." % (sentence, mt)
+    value, text = formula_from(args)
+    mt = microtheory(args.get("mt"), required=True)
+    try:
+        cyc.unassert_fact(value, mt)
+    except CycError as e:
+        raise friendly(e)
+    return "Unasserted %s in %s." % (text, mt)
 
 
 def tool_kill_constant(args):
     c = constant(args.get("name"), "name")
-    subl(as_cyclist("(ke-kill-now %s)" % c))
-    if subl('(find-constant "%s")' % c[2:]) != "NIL":
-        raise CycError("Cyc did not kill %s" % c)
+    cyc.kill_constant(c)
     return "Killed %s and every assertion that mentioned it." % c
 
+
+_ARG_ITEMS = {"description": "A constant name ('Dog'), a variable ('?X'), a number, "
+                             "{\"string\": \"text\"}, or a list for a nested term, "
+                             "e.g. [\"HourOfDayFn\", 14]"}
+_FORMULA = {"type": "string", "description": "Instead of predicate and args: the whole "
+            "CycL formula, e.g. \"(#$implies (#$isa ?X #$Dog) (#$isa ?X #$Animal))\""}
+_FACT_PROPS = {
+    "formula": _FORMULA,
+    "predicate": {"type": "string", "description": "e.g. 'isa', 'genls', 'comment'"},
+    "args": {"type": "array", "minItems": 1, "maxItems": 5, "items": _ARG_ITEMS},
+    "mt": {"type": "string", "description": "Microtheory, e.g. 'BaseKB' (required)"}}
 
 TOOLS = {
     "find_constant": (tool_find_constant, {
@@ -362,36 +285,30 @@ TOOLS = {
             "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50}},
             "required": ["concept"]}}),
     "ask": (tool_ask, {
-        "description": "Ask Cyc's inference engine a question of the form "
-                       "(predicate arg1 arg2 ...). Args are constant names, variables "
-                       "like '?X', or numbers. With no variables it checks whether the "
-                       "statement is provable, e.g. predicate 'genls', args ['Dog','Animal']. "
-                       "With variables it returns bindings, e.g. 'isa', ['?X','Dog']. "
-                       "Optional mt picks the context (microtheory), e.g. 'BaseKB'; "
-                       "the default, InferencePSC, sees all contexts.",
+        "description": "Ask Cyc's inference engine. Give predicate + args, e.g. 'genls', "
+                       "['Dog','Animal'], or a whole CycL formula, e.g. "
+                       "\"(#$and (#$isa ?X #$Dog) (#$isa ?X #$FictionalThing))\". "
+                       "With no variables it checks whether the statement is provable; "
+                       "with variables like ?X it returns bindings. justify=true also "
+                       "returns why: the supports and the KB assertions behind them. "
+                       "rule_depth is how many rules Cyc may chain (default 1; 0 = facts "
+                       "and taxonomy only). Optional mt picks the context (microtheory), "
+                       "e.g. 'BaseKB'; the default, InferencePSC, sees all contexts.",
         "inputSchema": {"type": "object", "properties": {
+            "formula": _FORMULA,
             "predicate": {"type": "string", "description": "e.g. 'isa', 'genls'"},
-            "args": {"type": "array", "minItems": 1, "maxItems": 5,
-                     "items": {"type": ["string", "number"]}},
+            "args": {"type": "array", "minItems": 1, "maxItems": 5, "items": _ARG_ITEMS},
+            "justify": {"type": "boolean", "default": False},
+            "rule_depth": {"type": "integer", "minimum": 0, "maximum": 3, "default": 1},
             "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
             "max_seconds": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10},
             "mt": {"type": "string", "description": "Microtheory to query in, e.g. 'BaseKB'. "
-                   "Default: InferencePSC (all contexts)."}},
-            "required": ["predicate", "args"]}}),
+                   "Default: InferencePSC (all contexts)."}}}}),
 }
 
 for _name, (_fn, _spec) in TOOLS.items():
     _spec["name"] = _name
     _spec["annotations"] = {"readOnlyHint": True, "openWorldHint": False}
-
-_FACT_PROPS = {
-    "predicate": {"type": "string", "description": "e.g. 'isa', 'genls', 'comment'"},
-    "args": {"type": "array", "minItems": 1, "maxItems": 5,
-             "description": "Constant names, numbers, or {\"string\": \"text\"} for strings",
-             "items": {"anyOf": [{"type": "string"}, {"type": "number"},
-                                 {"type": "object", "properties": {"string": {"type": "string"}},
-                                  "required": ["string"]}]}},
-    "mt": {"type": "string", "description": "Microtheory, e.g. 'BaseKB' (required)"}}
 
 EDIT_TOOLS = {
     "create_constant": (tool_create_constant, False, {
@@ -401,21 +318,25 @@ EDIT_TOOLS = {
             "name": {"type": "string", "description": "e.g. 'MyNewConcept' (letters, digits, - and _)"}},
             "required": ["name"]}}),
     "assert_fact": (tool_assert_fact, False, {
-        "description": "Add a ground fact (predicate arg1 arg2 ...) to Cyc's KB in a "
-                       "microtheory. Cyc checks it is well formed (argument types, "
-                       "disjointness) and explains if it refuses. Example: predicate "
-                       "'genls', args ['MyNewConcept','Dog'], mt 'BaseKB'. For a "
-                       "string use {\"string\": \"...\"}, e.g. for 'comment'.",
+        "description": "Add a fact or rule to Cyc's KB in a microtheory. Give predicate + "
+                       "args, e.g. 'genls', ['MyNewConcept','Dog'], or a whole formula, "
+                       "e.g. a rule \"(#$implies (#$isa ?X #$MyNewConcept) (#$isa ?X "
+                       "#$Pet))\". Cyc checks it is well formed (argument types, "
+                       "disjointness) and explains if it refuses. For a string use "
+                       "{\"string\": \"...\"}, e.g. for 'comment'. queued=true uses "
+                       "ke-assert (applied by Cyc's agenda a moment later; needs "
+                       "CYC_CYCLIST, since Guest may not queue edits).",
         "inputSchema": {"type": "object", "properties": dict(_FACT_PROPS, **{
             "strength": {"type": "string", "enum": ["default", "monotonic"], "default": "default"},
             "direction": {"type": "string", "enum": ["forward", "backward"],
-                          "description": "Default: Cyc's choice (facts are forward)"}}),
-            "required": ["predicate", "args", "mt"]}}),
+                          "description": "Default: Cyc's choice (facts forward, rules backward)"},
+            "queued": {"type": "boolean", "default": False}}),
+            "required": ["mt"]}}),
     "unassert_fact": (tool_unassert_fact, True, {
-        "description": "Remove a fact that was asserted in a microtheory. Fails if the "
-                       "fact is only inferred, or asserted in another mt.",
-        "inputSchema": {"type": "object", "properties": _FACT_PROPS,
-                        "required": ["predicate", "args", "mt"]}}),
+        "description": "Remove a fact or rule that was asserted in a microtheory (same "
+                       "arguments as assert_fact). Fails if it is only inferred, or "
+                       "asserted in another mt.",
+        "inputSchema": {"type": "object", "properties": _FACT_PROPS, "required": ["mt"]}}),
     "kill_constant": (tool_kill_constant, True, {
         "description": "Delete a Cyc constant and every assertion that mentions it. "
                        "Meant for constants you created; use with care.",
@@ -431,7 +352,8 @@ if ALLOW_EDITS:
         TOOLS[_name] = (_fn, _spec)
 
 INSTRUCTIONS = ("Access to OpenCyc 4.0, a large common-sense ontology. "
-                "Use find_constant to discover exact names, then describe, get_specs, or ask."
+                "Use find_constant to discover exact names, then describe, get_specs, or ask "
+                "(justify=true explains answers)."
                 + (" Editing is enabled: create_constant, assert_fact, unassert_fact, "
                    "kill_constant. Check names with find_constant before creating, and "
                    "verify edits with ask." if ALLOW_EDITS else ""))

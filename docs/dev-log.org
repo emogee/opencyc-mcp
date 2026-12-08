@@ -115,3 +115,36 @@ functions the MCP tools should use.
 *** Old notes
 The older SubL notes are in =~/Reference/KRAndOntology/Cyc/= (notes-Cyc.org,
 notes-SubL.org, diary-cyc-jira.org), not in this repo.
+
+** Step 4 log: ask/why in Python, justifications, rules (2026-12-08) - WORKED
+
+*** Asking from SubL
+- The ask functions are =new-cyc-query=, =cyc-query= and =fi-ask=, e.g.
+  =(new-cyc-query '(#$genls #$Dog #$Mammal) #$BaseKB)=. A proved closed query
+  returns =(NIL)=, one empty binding list, and an unproved one returns =NIL=.
+- *By default =new-cyc-query= uses no rules* (transformation depth 0). A fact
+  derived by a rule only appears with =(list :max-transformation-depth 1)=.
+  Before this step, the MCP =ask= never used rules. It now defaults to 1.
+- Cyc prints at most 100 list items and then =...=, so queries are capped at
+  =:max-number 100=.
+
+*** Justifications
+- =(new-cyc-query S MT (list :return :bindings-and-supports))= returns
+  =((BINDINGS SUPPORTS) ...)=. =query-justified= returns the same thing.
+- A support is either a KB assertion, printed as =#<AS:formula:mt>= (e.g.
+  the rule used), or an HL support, a list like
+  =(:GENLS (#$genls #$Dog #$Mammal) #$BaseKB :TRUE-DEF)=.
+- =(hl-justify-expanded (list :GENLS (quote F) MT :TRUE-DEF))= returns the
+  assertions behind an HL support, e.g. the genls chain Dog → CanisGenus →
+  ... → Mammal.
+- =why-genl?= and =why-isa?= also exist; the Java API uses =why-genl?=.
+  =fi-justify= returned NIL.
+- There is no =justify=, =why?= or =ke-justify= function.
+
+*** Python layer (cyc.py)
+- It reads Cyc's printed forms: #$X → Constant, ?X → Variable, (a . b) → a
+  tuple, NIL → [], T → True, #<AS:..> → Assertion, other #<..> → Opaque.
+- It writes Python values back to CycL strictly, as data only. Formula text
+  from clients is parsed, then re-written, so SubL code cannot get through.
+- Queued =ke-assert= works when run as =#$Lenat= via =CYC_CYCLIST=. Lenat is
+  an instance of =#$CurrentHumanCyclist=.

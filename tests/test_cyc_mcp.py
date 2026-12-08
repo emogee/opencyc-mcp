@@ -47,7 +47,7 @@ class UnitTests(unittest.TestCase):
     def test_string_literals_are_escaped(self):
         self.assertEqual(cyc_mcp.fact_arg({"string": 'say "hi" \\ ok'}, 0),
                          '"say \\"hi\\" \\\\ ok"')
-        for bad in ["?X", {"code": "(halt-cyc-image)"}, {"string": 5}, True]:
+        for bad in [{"code": "(halt-cyc-image)"}, {"string": 5}, True, []]:
             with self.assertRaises(cyc_mcp.CycError, msg=bad):
                 cyc_mcp.fact_arg(bad, 0)
 
@@ -154,6 +154,25 @@ class IntegrationTests(ServerCase):
         text, err = self.call("ask", predicate="genls", args=["Dog", "?X"], mt="BaseKB) (eval 1")
         self.assertTrue(err)
 
+    def test_ask_formula_and_justify(self):
+        text, err = self.call("ask", formula="(#$genls #$Dog #$Mammal)", mt="BaseKB",
+                              justify=True)
+        self.assertFalse(err, text)
+        self.assertIn("TRUE", text)
+        self.assertIn("(#$genls #$Eutheria #$Mammal)", text)  # the expanded chain
+        text, err = self.call("ask", formula="(#$and (#$isa ?X #$Dog) (#$isa ?X #$FictionalThing))",
+                              limit=2)
+        self.assertFalse(err, text)
+        self.assertIn("?X = #$", text)
+        text, err = self.call("ask", predicate="isa", args=[["HourOfDayFn", 14], "?X"], limit=2)
+        self.assertFalse(err, text)
+        self.assertIn("(#$HourOfDayFn 14)", text)
+        _, err = self.call("ask", formula="(halt-cyc-image)")
+        self.assertTrue(err)
+        text, err = self.call("ask", formula="(#$genls #$Dog #$NoSuchThingXyzzy)")
+        self.assertTrue(err)
+        self.assertIn("find_constant", text)
+
     def test_injection_is_rejected_and_cyc_survives(self):
         text, err = self.call("describe", concept="Dog) (halt-cyc-image")
         self.assertTrue(err)
@@ -230,6 +249,17 @@ class EditTests(ServerCase):
         text, err = self.call("unassert_fact", predicate="genls", args=[c, "Dog"], mt="BaseKB")
         self.assertTrue(err)
         self.assertIn("not asserted", text)
+
+        # a rule given as formula text, and a nested term given as JSON lists
+        rule = "(#$implies (#$isa ?X #$%s) (#$isa ?X #$Animal))" % c
+        text, err = self.call("assert_fact", formula=rule, mt="BaseKB")
+        self.assertFalse(err, text)
+        text, err = self.call("unassert_fact", formula=rule, mt="BaseKB")
+        self.assertFalse(err, text)
+        text, err = self.call("assert_fact", predicate="genls",
+                              args=[c, ["CollectionUnionFn", ["TheSet", "Dog", "Cat"]]],
+                              mt="BaseKB")
+        self.assertFalse(err, text)
 
         text, err = self.call("kill_constant", name=c)
         self.assertFalse(err, text)

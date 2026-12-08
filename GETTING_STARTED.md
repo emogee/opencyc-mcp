@@ -47,8 +47,14 @@ continue at step 3.
 
   ```sh
   scripts/cyc '(genls #$Dog)'
-  scripts/cyc '(new-cyc-query (quote (#$genls #$Dog ?X)) #$BaseKB (list :max-number 100 :max-time 10))'
+  scripts/cyc ask '(#$genls #$Dog #$Mammal)' BaseKB    # True
+  scripts/cyc ask '(#$genls #$Dog ?X)' BaseKB          # ?X = #$CanisGenus ...
+  scripts/cyc why '(#$isa #$Snoopy #$Dog)'             # answer + justification
   ```
+
+  `ask` and `why` take a formula and an optional mt (default `InferencePSC`).
+  They use rules one level deep. Plain `new-cyc-query` uses none unless you
+  pass `:max-transformation-depth`.
 
   Set `CYC_CYCLIST=Lenat` (or another existing constant) to run as that user
   instead of `Guest`. Edits are then signed with that name, and the queued
@@ -64,9 +70,9 @@ continue at step 3.
 python3 -m unittest -v
 ```
 
-You should see `Ran 17 tests ... OK`. If Cyc isn't running, the 11 integration
-tests are skipped rather than failed. One of them creates a constant named
-`ZzOpencycMcpTestConcept` and kills it again.
+You should see `Ran 28 tests ... OK`. If Cyc isn't running, the 16 integration
+tests are skipped rather than failed. Some of them create constants whose names
+start with `Zz` or `zz`, then kill them again.
 
 ## 5. Connect Claude
 
@@ -124,6 +130,11 @@ Things to know:
 - **Cyc checks facts before storing them.** `genls MyDogBreed Plant` is refused
   because `Dog` and `Plant` are disjoint, and the tool returns Cyc's reason.
 - **Strings** go in as `{"string": "..."}`, e.g. for `comment`.
+- **Rules and nested terms:** pass `formula` as CycL text, e.g.
+  `"(#$implies (#$isa ?X #$Dog) (#$isa ?X #$Pet))"`. You can also nest lists in
+  `args`, e.g. `["CollectionUnionFn", ["TheSet", "Dog", "Cat"]]`.
+- **`queued=true`** uses `ke-assert`, which Cyc's agenda applies a moment
+  later. It needs `CYC_CYCLIST` set, because Guest may not queue edits.
 - **`unassert_fact` removes only asserted facts.** Inferred facts go away when
   you unassert what they were inferred from.
 - **Edits last until Cyc restarts.** `docker stop` or a reboot reverts the KB
