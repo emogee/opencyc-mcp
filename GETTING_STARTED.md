@@ -50,6 +50,10 @@ continue at step 3.
   scripts/cyc '(new-cyc-query (quote (#$genls #$Dog ?X)) #$BaseKB (list :max-number 100 :max-time 10))'
   ```
 
+  Set `CYC_CYCLIST=Lenat` (or another existing constant) to run as that user
+  instead of `Guest`. Edits are then signed with that name, and the queued
+  `ke-assert`/`ke-create` work. Guest only gets the `ke-*-now` versions.
+
   To call it from anywhere, link it into a folder on your `PATH`, e.g.
   `ln -s "$PWD/scripts/cyc" ~/bin/cyc`. It sends raw SubL, which can also
   edit or halt Cyc, so it's for your own local copy.

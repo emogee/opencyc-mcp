@@ -8,7 +8,9 @@ Usage:
 
 Prints each result on its own line. Exits 1 if Cyc reports an error or
 cannot be reached. Uses CYC_HOST / CYC_PORT like cyc_mcp.py (default
-127.0.0.1:3601).
+127.0.0.1:3601). If CYC_CYCLIST is set (e.g. CYC_CYCLIST=Lenat), each
+expression runs as that cyclist, so edits are recorded under that name and
+queued ke-assert/ke-create work (they are refused for the default #$Guest).
 
 Unlike the MCP server, this sends raw SubL, which can change or halt Cyc.
 It is meant for your own local Cyc. Use single quotes so the shell leaves
@@ -36,7 +38,7 @@ def main(argv):
     status = 0
     for expr in exprs:
         try:
-            print(cyc_mcp.subl(expr))
+            print(cyc_mcp.subl(cyc_mcp.as_cyclist(expr)))
         except cyc_mcp.CycError as e:
             print(e, file=sys.stderr)
             status = 1
