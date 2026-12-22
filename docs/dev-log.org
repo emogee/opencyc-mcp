@@ -83,7 +83,10 @@ functions the MCP tools should use.
   (test_injection_is_rejected_and_cyc_survives), not this list.
 - =(clet ((*the-cyclist* #$CycAdministrator)) ...)= does switch the user.
   =with-bookkeeping-info= does not.
-- =constant-creator= and =local-transcript= are not on the whitelist.
+- =constant-creator= and =local-transcript= are refused ("not a valid API
+  function symbol"), so who created a constant, and the transcript of KB
+  changes, cannot be read through the port. That is a limit on reading, not
+  protection: see the correction above.
 
 *** The function families
 | family        | example                          | behaviour                                                        |
@@ -91,7 +94,7 @@ functions the MCP tools should use.
 | =ke-*=        | =ke-assert=, =ke-unassert=       | queued on the agenda and transcripted; *refused for #$Guest*     |
 | =ke-*-now=    | =ke-assert-now=, =ke-create-now= | run synchronously, transcripted, *allowed for #$Guest*           |
 | =fi-*=        | =fi-assert=, =fi-create=         | lower level, run synchronously and transcripted                  |
-| =cyc-*=       | =cyc-assert=, =cyc-create=       | not transcripted (per Larry, 2013 email), so not persistable     |
+| =cyc-*=       | =cyc-assert=, =cyc-create=       | not transcripted (per a 2013 Cycorp email), so not persistable   |
 - =ke-assert-int= does not exist in 4.0.
 - Signature: =(ke-assert-now FORMULA MT [STRENGTH] [DIRECTION])=, with
   STRENGTH =:default= or =:monotonic= and DIRECTION =:forward= or =:backward=.
