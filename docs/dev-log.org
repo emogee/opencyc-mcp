@@ -70,9 +70,17 @@ Probed OpenCyc 4.0 over the SubL API (port 3601) to choose which edit
 functions the MCP tools should use.
 
 *** What the API allows
-- Port 3601 accepts only whitelisted API functions ("X is not a valid API
-  function symbol"). Globals such as =*the-cyclist*= cannot be read, but
-  =(the-cyclist)= can, and it returns =#$Guest=.
+- Port 3601 refuses calls to functions that are not API functions ("X is not
+  a valid API function symbol"). Globals such as =*the-cyclist*= cannot be
+  read, but =(the-cyclist)= can, and it returns =#$Guest=.
+- Correction (2026-12-21): this is not a security boundary. The port also
+  accepts =define=, which creates a function that can then be called through
+  the port (after =fmakunbound= it was refused again), and =csetq=, which
+  changes a global for every connection (tested with =*print-length*=, then
+  set back to 100). So any program that can reach port 3601 can run any code
+  in Cyc. What keeps CycMCP safe is that the port is bound to 127.0.0.1 and
+  that its tools build every command themselves and refuse code in their input
+  (test_injection_is_rejected_and_cyc_survives), not this list.
 - =(clet ((*the-cyclist* #$CycAdministrator)) ...)= does switch the user.
   =with-bookkeeping-info= does not.
 - =constant-creator= and =local-transcript= are not on the whitelist.
